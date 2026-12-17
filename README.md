@@ -53,8 +53,10 @@ stored and how to remove it: [`docs/privacy.md`](./docs/privacy.md).
 A **workspace** holds the assets an organisation watches and the books it uploads, in a SQLite
 file of its own ([why](./docs/adr/0001-sqlite-per-tenant.md), [isolation](./docs/tenancy.md)). People
 sign in with email and password, or with Google ([setup](./docs/google-signin.md)); Concord sends no
-email, so invitations travel by link. **Owners** manage people and assets, **Members** do the rest
-([roles](./docs/roles.md)). `CONCORD_SIGNUP=open` lets anyone create a workspace, `CONCORD_SIGNUP=code`
+email, so invitations travel by link. **Owners** manage people, workspace settings, and asset
+archiving/removal; **Members** handle day-to-day operations including watching/editing assets,
+importing/deleting registers, and break notes ([roles](./docs/roles.md),
+[permission matrix](./docs/PERMISSIONS.md)). `CONCORD_SIGNUP=open` lets anyone create a workspace, `CONCORD_SIGNUP=code`
 needs a code from `pnpm concord signup-code`; see the [operator guide](./docs/operator-guide.md).
 
 ## Command line
