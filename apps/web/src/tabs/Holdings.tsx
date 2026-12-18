@@ -19,13 +19,55 @@ import {
   when,
 } from "../ui";
 
+type HoldingSort = "units" | "share" | "status";
+type StatusFilter = "all" | "active" | "frozen" | "not_seen" | "off_register";
+
 export function Holdings({ asset }: { asset: AssetSummary }) {
   const [asOf, setAsOf] = useState("");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [sortBy, setSortBy] = useState<HoldingSort>("units");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const query = asOf ? `?asOf=${encodeURIComponent(localToIso(asOf))}` : "";
   const { data, error, loading } = useLoad(
     () => api<HoldingsData>(`/assets/${asset.id}/holdings${query}`),
     [asset.id, query, asset.syncedLedger],
   );
+
+  const toggleSort = (col: HoldingSort) => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(col);
+      setSortDir(col === "status" ? "asc" : "desc");
+    }
+  };
+
+  const ariaSort = (col: HoldingSort): "ascending" | "descending" | "none" =>
+    sortBy === col ? (sortDir === "asc" ? "ascending" : "descending") : "none";
+
+  const sortArrow = (col: HoldingSort) => (sortBy === col ? (sortDir === "asc" ? " ↑" : " ↓") : "");
+
+  const q = search.trim().toLowerCase();
+  const visibleHolders = (data?.holders ?? [])
+    .filter((h) => !q || h.address.toLowerCase().includes(q))
+    .filter((h) => {
+      if (statusFilter === "all") return true;
+      if (statusFilter === "active") return h.status === "active";
+      if (statusFilter === "frozen") return h.status === "frozen";
+      if (statusFilter === "not_seen") return !h.status;
+      return Boolean(h.ignored);
+    })
+    .slice()
+    .sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === "units") cmp = Number(a.units) - Number(b.units);
+      else if (sortBy === "share") cmp = a.share - b.share;
+      else cmp = (a.status ?? "").localeCompare(b.status ?? "");
+      if (cmp === 0) cmp = a.address.localeCompare(b.address);
+      return sortDir === "asc" ? cmp : -cmp;
+    });
+
   return (
     <div className="flex flex-col gap-6">
       <div className="max-w-xs">
@@ -59,35 +101,76 @@ export function Holdings({ asset }: { asset: AssetSummary }) {
                 : "No balances existed for this asset at the chosen instant."}
             </Empty>
           ) : (
-            <TableWrap>
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th>Address</th>
-                    <th className="r">Units</th>
-                    <th className="r">Share</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.holders.map((h) => (
-                    <tr key={h.address}>
-                      <td>
-                        <span className="flex items-center gap-2">
-                          <Addr value={h.address} />
-                          {h.ignored && <Badge tone="neutral">Off register</Badge>}
-                        </span>
-                      </td>
-                      <td className="r">
-                        <Units value={h.units} />
-                      </td>
-                      <td className="r num">{h.share.toFixed(2)}%</td>
-                      <td>{h.status ? <StatusBadge status={h.status} /> : <span className="text-xs text-muted">Not seen</span>}</td>
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search address…"
+                    aria-label="Search holders by address"
+                    className={`${inputClass} w-64`}
+                  />
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                    aria-label="Filter by status"
+                    className={inputClass}
+                  >
+                    <option value="all">All statuses</option>
+                    <option value="active">Active</option>
+                    <option value="frozen">Frozen</option>
+                    <option value="not_seen">Not seen</option>
+                    <option value="off_register">Off register</option>
+                  </select>
+                </div>
+                <span className="text-xs text-muted">
+                  {visibleHolders.length} of {data.holders.length} holders
+                </span>
+              </div>
+              <TableWrap>
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th>Address</th>
+                      <th className="r" aria-sort={ariaSort("units")}>
+                        <button type="button" className="font-medium hover:underline" onClick={() => toggleSort("units")}>
+                          Units{sortArrow("units")}
+                        </button>
+                      </th>
+                      <th className="r" aria-sort={ariaSort("share")}>
+                        <button type="button" className="font-medium hover:underline" onClick={() => toggleSort("share")}>
+                          Share{sortArrow("share")}
+                        </button>
+                      </th>
+                      <th aria-sort={ariaSort("status")}>
+                        <button type="button" className="font-medium hover:underline" onClick={() => toggleSort("status")}>
+                          Status{sortArrow("status")}
+                        </button>
+                      </th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableWrap>
+                  </thead>
+                  <tbody>
+                    {visibleHolders.map((h) => (
+                      <tr key={h.address}>
+                        <td>
+                          <span className="flex items-center gap-2">
+                            <Addr value={h.address} />
+                            {h.ignored && <Badge tone="neutral">Off register</Badge>}
+                          </span>
+                        </td>
+                        <td className="r">
+                          <Units value={h.units} />
+                        </td>
+                        <td className="r num">{h.share.toFixed(2)}%</td>
+                        <td>{h.status ? <StatusBadge status={h.status} /> : <span className="text-xs text-muted">Not seen</span>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableWrap>
+            </div>
           )}
         </>
       )}

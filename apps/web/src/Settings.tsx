@@ -15,15 +15,100 @@ function Saved({ text }: { text: string | undefined }) {
 function Account({ notice }: { notice?: string | undefined }) {
   const me = useMe();
   const { config, adopt } = useSession();
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(me.user.name);
+  const [nameFieldError, setNameFieldError] = useState<string>();
+  const [nameSaved, setNameSaved] = useState<string>();
+  const saveName = useAction();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [saved, setSaved] = useState<string>();
   const save = useAction();
+
+  function validateName(raw: string): string | undefined {
+    const trimmed = raw.trim();
+    if (!trimmed) return "Display name cannot be empty.";
+    if (trimmed.length > 80) return "Display name must be 80 characters or fewer.";
+    return undefined;
+  }
+
   return (
     <Section title="Your account">
       <dl className="grid max-w-xl grid-cols-[120px_1fr] gap-y-2 text-[13px]">
         <dt className="text-muted">Name</dt>
-        <dd>{me.user.name}</dd>
+        <dd>
+          {editingName ? (
+            <form
+              className="flex flex-col gap-2"
+              noValidate
+              onSubmit={(e) => {
+                e.preventDefault();
+                setNameSaved(undefined);
+                const err = validateName(nameDraft);
+                setNameFieldError(err);
+                if (err) return;
+                const trimmed = nameDraft.trim();
+                void saveName
+                  .run(async () => {
+                    await api("/auth/profile", { method: "PATCH", body: { name: trimmed } });
+                    await adopt();
+                  })
+                  .then((ok) => {
+                    if (!ok) return;
+                    setEditingName(false);
+                    setNameSaved("Display name updated.");
+                  });
+              }}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={nameDraft}
+                  onChange={(e) => {
+                    setNameDraft(e.target.value);
+                    if (nameFieldError) setNameFieldError(validateName(e.target.value));
+                  }}
+                  aria-label="Display name"
+                  aria-invalid={Boolean(nameFieldError)}
+                  className={`${inputClass} min-w-[200px] flex-1`}
+                />
+                <Button variant="primary" busy={saveName.busy} type="submit">
+                  Save
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    setEditingName(false);
+                    setNameDraft(me.user.name);
+                    setNameFieldError(undefined);
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+              <p className="text-[12px] text-muted">
+                Up to 80 characters. Past sign-offs keep the name they were signed with.
+              </p>
+              {nameFieldError && <ErrorNote message={nameFieldError} />}
+              {saveName.error && <ErrorNote message={saveName.error} />}
+            </form>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <span>{me.user.name}</span>
+              <Button
+                type="button"
+                onClick={() => {
+                  setNameDraft(me.user.name);
+                  setNameFieldError(undefined);
+                  setNameSaved(undefined);
+                  setEditingName(true);
+                }}
+              >
+                Edit
+              </Button>
+            </div>
+          )}
+        </dd>
         <dt className="text-muted">Email</dt>
         <dd>{me.user.email}</dd>
         <dt className="text-muted">Sign-in</dt>
@@ -32,6 +117,7 @@ function Account({ notice }: { notice?: string | undefined }) {
           {me.user.hasGoogle && <Badge tone="neutral">Google</Badge>}
         </dd>
       </dl>
+      <Saved text={nameSaved} />
       <Saved text={notice} />
       <form
         className="flex max-w-sm flex-col gap-3"
@@ -399,6 +485,102 @@ function Workspace() {
   );
 }
 
+interface ActiveSession {
+  id: string;
+  createdAt: string;
+  lastSeenAt: string;
+  orgName: string;
+  current: boolean;
+}
+
+function SessionsSection() {
+  const { signOut } = useSession();
+  const list = useLoad(() => api<ActiveSession[]>("/auth/sessions"), []);
+  const [revoked, setRevoked] = useState<Set<string>>(() => new Set());
+  const act = useAction();
+  const sessions = (list.data ?? []).filter((s) => !revoked.has(s.id));
+  const others = sessions.filter((s) => !s.current);
+
+  return (
+    <Section
+      title="Active sessions"
+      aside={
+        others.length > 0 ? (
+          <Button
+            busy={act.busy}
+            onClick={() =>
+              void act.run(async () => {
+                await api("/auth/sessions", { method: "DELETE" });
+                setRevoked((prev) => {
+                  const next = new Set(prev);
+                  for (const s of others) next.add(s.id);
+                  return next;
+                });
+              })
+            }
+          >
+            Sign out everywhere else
+          </Button>
+        ) : undefined
+      }
+    >
+      {list.loading && !list.data && <Skeleton rows={3} />}
+      {list.error && <ErrorNote message={list.error} />}
+      {act.error && <ErrorNote message={act.error} />}
+      {!list.loading && !list.error && sessions.length === 0 && (
+        <p className="text-[13px] text-muted">No active sessions found.</p>
+      )}
+      {sessions.length > 0 && (
+        <TableWrap>
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>Workspace</th>
+                <th>Created</th>
+                <th>Last seen</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {sessions.map((s) => (
+                <tr key={s.id}>
+                  <td>
+                    <span className="flex items-center gap-2">
+                      <span>{s.orgName}</span>
+                      {s.current && <Badge tone="neutral">This device</Badge>}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap text-[13px] text-muted">{when(s.createdAt)}</td>
+                  <td className="whitespace-nowrap text-[13px] text-muted">{when(s.lastSeenAt)}</td>
+                  <td className="r">
+                    {s.current ? (
+                      <Button busy={act.busy} onClick={() => void signOut()}>
+                        Sign out
+                      </Button>
+                    ) : (
+                      <Button
+                        busy={act.busy}
+                        onClick={() =>
+                          void act.run(async () => {
+                            await api(`/auth/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+                            setRevoked((prev) => new Set(prev).add(s.id));
+                          })
+                        }
+                      >
+                        Sign out
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+    </Section>
+  );
+}
+
 export function Settings({ query }: { query: URLSearchParams }) {
   const error = googleError(query.get("error") ?? undefined);
   return (
@@ -408,6 +590,7 @@ export function Settings({ query }: { query: URLSearchParams }) {
       </header>
       {error && <ErrorNote message={error} />}
       <Account notice={query.get("linked") === "google" ? "Google is connected. You can sign in with it from now on." : undefined} />
+      <SessionsSection />
       <TeamSection />
       <Workspace />
     </div>

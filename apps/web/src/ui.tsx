@@ -44,6 +44,7 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
 }
 
 /** Runs an action with busy and error state for a form or a button. */
+/** Wrap an async mutation; `run` returns `true` on success and `false` on error. */
 export function useAction() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
@@ -74,6 +75,7 @@ const LOOKS: Record<Variant, string> = {
 const BUTTON =
   "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded border px-3 text-[13px] font-medium transition-[transform,background-color,opacity] duration-150 active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50";
 
+/** Standard dashboard button (defaults to `type="button"` and disables while `busy`). */
 export function Button({
   variant = "quiet",
   busy,
@@ -206,6 +208,7 @@ export function short(value: string): string {
   return value.length > 14 ? `${value.slice(0, 5)}…${value.slice(-5)}` : value;
 }
 
+/** Render a truncated Stellar address with click-to-copy. Use for all Stellar addresses. */
 export function Addr({ value }: { value: string | null | undefined }) {
   const network = useContext(NetworkContext);
   const [copied, setCopied] = useState(false);
@@ -274,6 +277,7 @@ export function trimFractionalZeros(value: string): string {
   return value.replace(/0+$/, "").replace(/\.$/, "") || "0";
 }
 
+/** Render a token quantity in tabular numerals with trailing zeros trimmed. Use for all token amounts. */
 export function Units({ value, signed }: { value: string | null | undefined; signed?: boolean }) {
   if (value === null || value === undefined) return <span className="text-muted">n/a</span>;
   const negative = value.startsWith("-");
@@ -290,6 +294,7 @@ export function Units({ value, signed }: { value: string | null | undefined; sig
   );
 }
 
+/** Format an ISO-8601 timestamp as concise UTC text. Use for all displayed timestamps. */
 export function when(iso: string | null | undefined): string {
   if (!iso) return "never";
   return `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`;
@@ -426,7 +431,51 @@ export function TableWrap({ children }: { children: ReactNode }) {
   return <div className="overflow-x-auto rounded border border-line bg-surface">{children}</div>;
 }
 
-export async function readFile(file: File | undefined | null): Promise<string> {
+export type CsvEncoding = "utf-8" | "utf-16le" | "utf-16be" | "windows-1252";
+
+/**
+ * Decode raw CSV bytes by sniffing BOM (UTF-16LE, UTF-16BE, UTF-8) and falling back
+ * to Windows-1252 when strict UTF-8 decoding fails. The returned string is normalized
+ * Unicode text, matching the UTF-8 text the server hashes for sha256.
+ */
+export function decodeCsvBytes(bytes: Uint8Array): { text: string; encoding: CsvEncoding } {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return { text: new TextDecoder("utf-16le").decode(bytes.subarray(2)), encoding: "utf-16le" };
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return { text: new TextDecoder("utf-16be").decode(bytes.subarray(2)), encoding: "utf-16be" };
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return { text: new TextDecoder("utf-8").decode(bytes.subarray(3)), encoding: "utf-8" };
+  }
+  try {
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), encoding: "utf-8" };
+  } catch {
+    return { text: new TextDecoder("windows-1252").decode(bytes), encoding: "windows-1252" };
+  }
+}
+
+export async function readFileWithEncoding(
+  file: File | undefined | null,
+): Promise<{ text: string; encoding: CsvEncoding }> {
   if (!file) throw new Error("Choose a CSV file first");
-  return file.text();
+  const buf =
+    typeof file.arrayBuffer === "function"
+      ? await file.arrayBuffer()
+      : await new Promise<ArrayBuffer>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as ArrayBuffer);
+          reader.onerror = () => reject(reader.error ?? new Error("Could not read file."));
+          reader.readAsArrayBuffer(file);
+        });
+  return decodeCsvBytes(new Uint8Array(buf));
+}
+
+export async function readFile(
+  file: File | undefined | null,
+  onEncoding?: (encoding: CsvEncoding) => void,
+): Promise<string> {
+  const { text, encoding } = await readFileWithEncoding(file);
+  onEncoding?.(encoding);
+  return text;
 }

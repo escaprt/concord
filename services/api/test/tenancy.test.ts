@@ -668,6 +668,36 @@ describe("accounts and sessions", () => {
     expect((await old.call("/api/auth/me")).status).toBe(401);
     expect((await new Client(h.app).call("/api/auth/reset", { body: { token, password: "yet another password" } })).status).toBe(400);
   });
+
+  it("expires reset tokens after one day and signs the user in fresh", async () => {
+    const h = harness();
+    const oldSession1 = await new Client(h.app).signUp("ann@example.test", "Ann");
+    const oldSession2 = new Client(h.app);
+    expect((await oldSession2.call("/api/auth/signin", { body: { email: "ann@example.test", password: "correct horse battery" } })).status).toBe(200);
+
+    const dayMs = 24 * 60 * 60 * 1000;
+    const expiredToken = h.auth.createResetToken("ann@example.test");
+    h.now.value += dayMs + 1_000;
+    const expiredRes = await new Client(h.app).call("/api/auth/reset", {
+      body: { token: expiredToken, password: "a brand new password" },
+    });
+    expect(expiredRes.status).toBe(400);
+    expect(await expiredRes.json()).toEqual({ error: "This reset link is no longer valid." });
+
+    const validToken = h.auth.createResetToken("ann@example.test");
+    h.now.value += dayMs - 1_000;
+    const fresh = new Client(h.app);
+    const resetRes = await fresh.call("/api/auth/reset", {
+      body: { token: validToken, password: "a brand new password" },
+    });
+    expect(resetRes.status).toBe(200);
+    expect((await fresh.call("/api/auth/me")).status).toBe(200);
+    expect((await oldSession1.call("/api/auth/me")).status).toBe(401);
+    expect((await oldSession2.call("/api/auth/me")).status).toBe(401);
+
+    expect((await new Client(h.app).call("/api/auth/signin", { body: { email: "ann@example.test", password: "correct horse battery" } })).status).toBe(401);
+    expect((await new Client(h.app).call("/api/auth/signin", { body: { email: "ann@example.test", password: "a brand new password" } })).status).toBe(200);
+  });
 });
 
 describe("teams", () => {
@@ -2910,3 +2940,19 @@ describe("configuration reference", () => {
     expect(missing, "variables read but not documented").toEqual([]);
   });
 });
+
+describe("password help on /auth/config", () => {
+  it("is null unless the operator configured it", async () => {
+    const h = harness();
+    expect(await (await h.app.request("/api/auth/config")).json()).toMatchObject({ passwordHelp: null });
+  });
+
+  it("returns the operator's text as data, unchanged, for the page to show as plain text", async () => {
+    const text = 'Ask <b>ops</b> & "support" for a link.';
+    const h = harness({ passwordHelp: text });
+    const res = await h.app.request("/api/auth/config");
+    expect(res.headers.get("content-type")).toMatch(/application\/json/);
+    expect(await res.json()).toMatchObject({ passwordHelp: text });
+  });
+});
+

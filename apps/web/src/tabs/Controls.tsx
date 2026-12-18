@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { api, type AssetSummary, type Controls as ControlsData, type Issue } from "../api";
+import { api, type AssetSummary, type Controls as ControlsData, type ImportedInstruction, type Issue } from "../api";
 import { BreakTable } from "../breaks";
 import {
   Addr,
@@ -30,6 +30,135 @@ const TYPES: Record<string, string> = {
   clawback: "Clawback",
 };
 
+const INSTRUCTIONS_PAGE_SIZE = 25;
+
+function ImportedInstructions({
+  assetId,
+  version,
+  onDeleted,
+}: {
+  assetId: string;
+  version: number;
+  onDeleted: () => void;
+}) {
+  const list = useLoad(() => api<ImportedInstruction[]>(`/assets/${assetId}/instructions`), [assetId, version]);
+  const [page, setPage] = useState(0);
+  const [confirming, setConfirming] = useState<string>();
+  const remove = useAction();
+
+  if (list.loading && !list.data) return <Skeleton rows={3} />;
+  if (list.error) return <ErrorNote message={list.error} />;
+
+  const items = list.data ?? [];
+  if (items.length === 0) {
+    return (
+      <Section title="Imported instructions">
+        <Empty title="No instructions imported yet">
+          <div className="flex flex-col items-start gap-2">
+            <span>Import an instructions CSV above to match on-chain control actions against approvals.</span>
+            <TemplateLink kind="instructions" />
+          </div>
+        </Empty>
+      </Section>
+    );
+  }
+
+  const pageCount = Math.max(1, Math.ceil(items.length / INSTRUCTIONS_PAGE_SIZE));
+  const safePage = Math.min(page, pageCount - 1);
+  const slice = items.slice(safePage * INSTRUCTIONS_PAGE_SIZE, (safePage + 1) * INSTRUCTIONS_PAGE_SIZE);
+
+  return (
+    <Section
+      title="Imported instructions"
+      aside={
+        <span className="text-xs text-muted">
+          {items.length} {items.length === 1 ? "instruction" : "instructions"}
+        </span>
+      }
+    >
+      {remove.error && <ErrorNote message={remove.error} />}
+      <TableWrap>
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Ref</th>
+              <th>Type</th>
+              <th>Account</th>
+              <th>Issued</th>
+              <th>Approver</th>
+              <th>Status</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {slice.map((inst) => (
+              <tr key={inst.ref}>
+                <td className="num font-medium">{inst.ref}</td>
+                <td>{TYPES[inst.type] ?? inst.type}</td>
+                <td>
+                  <Addr value={inst.account} />
+                </td>
+                <td className="whitespace-nowrap text-[13px] text-muted">{when(inst.issuedAt)}</td>
+                <td className="text-[13px]">{inst.approvedBy || <span className="text-muted">—</span>}</td>
+                <td>
+                  <Badge tone={inst.matched ? "ok" : "warn"}>{inst.matched ? "Matched" : "Unmatched"}</Badge>
+                </td>
+                <td className="r whitespace-nowrap">
+                  {confirming === inst.ref ? (
+                    <span className="inline-flex items-center gap-2">
+                      <Button
+                        variant="danger"
+                        busy={remove.busy}
+                        onClick={() =>
+                          void remove.run(async () => {
+                            await api(`/assets/${assetId}/instructions/${encodeURIComponent(inst.ref)}`, {
+                              method: "DELETE",
+                            });
+                            setConfirming(undefined);
+                            onDeleted();
+                          })
+                        }
+                      >
+                        Confirm delete
+                      </Button>
+                      <Button type="button" onClick={() => setConfirming(undefined)}>
+                        Keep
+                      </Button>
+                    </span>
+                  ) : (
+                    <Button type="button" onClick={() => setConfirming(inst.ref)}>
+                      Delete
+                    </Button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableWrap>
+      {pageCount > 1 && (
+        <div className="flex items-center justify-between gap-2 text-xs text-muted">
+          <span>
+            Page {safePage + 1} of {pageCount}
+          </span>
+          <div className="flex gap-2">
+            <Button type="button" disabled={safePage === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
+              Previous
+            </Button>
+            <Button
+              type="button"
+              disabled={safePage >= pageCount - 1}
+              onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export function Controls({ asset, onChange }: { asset: AssetSummary; onChange: () => void }) {
   const { data, error, loading, reload } = useLoad(
     () => api<ControlsData>(`/assets/${asset.id}/controls`),
@@ -39,7 +168,9 @@ export function Controls({ asset, onChange }: { asset: AssetSummary; onChange: (
   const upload = useAction();
   const [note, setNote] = useState<string>();
   const [issues, setIssues] = useState<Issue[]>([]);
+  const [version, setVersion] = useState(0);
   const refresh = () => {
+    setVersion((v) => v + 1);
     reload();
     onChange();
   };
@@ -190,6 +321,7 @@ export function Controls({ asset, onChange }: { asset: AssetSummary; onChange: (
           </div>
         </form>
       </Section>
+      <ImportedInstructions assetId={asset.id} version={version} onDeleted={refresh} />
     </div>
   );
 }

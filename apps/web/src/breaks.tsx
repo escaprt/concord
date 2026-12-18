@@ -55,6 +55,18 @@ function SignOff({ assetId, item, onDone }: { assetId: string; item: Break; onDo
           className={`${inputClass} h-auto py-1.5`}
         />
       </Field>
+      <p className="text-xs text-muted">
+        Unsure which to choose? The{" "}
+        <a
+          href="https://github.com/useconcord/concord/blob/main/docs/reviewing-breaks.md"
+          target="_blank"
+          rel="noreferrer"
+          className="font-medium text-accent hover:underline"
+        >
+          guide to reviewing and signing off breaks
+        </a>{" "}
+        explains each break type and what acknowledge, resolve and reopen mean.
+      </p>
       {error && <ErrorNote message={error} />}
       <div className="flex flex-wrap gap-2">
         <Button busy={busy} onClick={() => void save("acknowledged")}>
@@ -75,51 +87,250 @@ function SignOff({ assetId, item, onDone }: { assetId: string; item: Break; onDo
           </span>
         )}
       </div>
+      {item.history && item.history.length > 0 && (
+        <div className="border-t border-line pt-3" aria-label="Sign-off history">
+          <h4 className="mb-2 text-xs font-medium text-muted">Sign-off history</h4>
+          <ol className="flex flex-col gap-2">
+            {[...item.history]
+              .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+              .map((entry, idx) => {
+                const isStale =
+                  entry.stale === true ||
+                  (entry.fingerprint !== undefined && entry.fingerprint !== item.fingerprint) ||
+                  (item.noteStale && idx === 0 && entry.stale !== false);
+                return (
+                  <li key={`${entry.at}-${entry.author}-${idx}`} className="flex flex-col gap-1 rounded border border-line bg-surface p-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge status={entry.status} />
+                      <span className="font-medium">{entry.author}</span>
+                      <span className="text-muted">{when(entry.at)}</span>
+                      {isStale && <span className="text-warn">Written against older figures</span>}
+                    </div>
+                    {entry.note && <p className="text-[13px]">{entry.note}</p>}
+                  </li>
+                );
+              })}
+          </ol>
+        </div>
+      )}
     </div>
   );
 }
 
 /** One break list for every scope: positions, movements, distributions and controls. */
 export function BreakTable({ assetId, breaks, onChange }: { assetId: string; breaks: Break[]; onChange: () => void }) {
+  const me = useMe();
   const [open, setOpen] = useState<string | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [bulkNote, setBulkNote] = useState("");
+  const [bulkError, setBulkError] = useState<string>();
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number }>();
+  const [lastStatus, setLastStatus] = useState<Break["status"]>("acknowledged");
+  const [failures, setFailures] = useState<Array<{ item: Break; message: string }>>([]);
+
   const distribution = breaks.some((b) => b.scope === "distribution");
   const control = breaks.every((b) => b.scope === "control");
   // Control exceptions carry no first-seen date; an all-blank column says nothing.
   const firstSeen = breaks.some((b) => b.firstSeen);
+
+  // Intersect selection with currently rendered (filtered) breaks so select-all respects active filters.
+  const selectedBreaks = breaks.filter((b) => selectedKeys.has(b.key));
+  const allSelected = breaks.length > 0 && selectedBreaks.length === breaks.length;
+
+  const toggleAll = () => {
+    if (allSelected) {
+      setSelectedKeys(new Set());
+    } else {
+      setSelectedKeys(new Set(breaks.map((b) => b.key)));
+    }
+  };
+
+  const toggleOne = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const runBulk = async (status: Break["status"], targets: Break[]) => {
+    if (!bulkNote.trim()) {
+      setBulkError("Write a note first: it is what an auditor reads beside this sign-off.");
+      return;
+    }
+    setBulkError(undefined);
+    setBulkBusy(true);
+    setLastStatus(status);
+    setFailures([]);
+    setProgress({ done: 0, total: targets.length });
+
+    const failed: Array<{ item: Break; message: string }> = [];
+    const succeededKeys = new Set<string>();
+    for (let i = 0; i < targets.length; i++) {
+      const item = targets[i]!;
+      try {
+        await api(`/assets/${assetId}/notes`, {
+          method: "PUT",
+          body: {
+            scope: item.noteScope,
+            key: item.key,
+            fingerprint: item.fingerprint,
+            status,
+            note: bulkNote,
+          },
+        });
+        succeededKeys.add(item.key);
+      } catch (err) {
+        failed.push({ item, message: err instanceof Error ? err.message : String(err) });
+      }
+      setProgress({ done: i + 1, total: targets.length });
+    }
+
+    setBulkBusy(false);
+    setFailures(failed);
+    if (succeededKeys.size > 0) {
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of succeededKeys) next.delete(k);
+        return next;
+      });
+      onChange();
+    }
+    if (failed.length === 0) {
+      setBulkNote("");
+      setProgress(undefined);
+    }
+  };
+
   return (
-    <TableWrap>
-      <table className="tbl">
-        <thead>
-          <tr>
-            <th>Break</th>
-            <th>Subject</th>
-            {!control && <th className="r">{distribution ? "Expected" : "Chain"}</th>}
-            {!control && <th className="r">{distribution ? "Observed" : "Register"}</th>}
-            {!control && <th className="r">Difference</th>}
-            {firstSeen && <th>First seen</th>}
-            <th>Status</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {breaks.map((b) => (
-            <BreakRow
-              key={b.key}
-              assetId={assetId}
-              item={b}
-              control={control}
-              firstSeen={firstSeen}
-              expanded={open === b.key}
-              onToggle={() => setOpen(open === b.key ? null : b.key)}
-              onDone={() => {
-                setOpen(null);
-                onChange();
-              }}
-            />
-          ))}
-        </tbody>
-      </table>
-    </TableWrap>
+    <div className="flex flex-col gap-3">
+      {(selectedBreaks.length > 0 || failures.length > 0) && (
+        <div className="flex flex-col gap-3 rounded border border-line bg-sunken p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[13px] font-medium">
+              Sign off selected ({selectedBreaks.length} of {breaks.length})
+            </span>
+            {selectedBreaks.length > 0 && (
+              <Button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => {
+                  setSelectedKeys(new Set());
+                  setFailures([]);
+                  setBulkError(undefined);
+                }}
+              >
+                Clear selection
+              </Button>
+            )}
+          </div>
+          {selectedBreaks.length > 0 && (
+            <>
+              <Field
+                label="Shared note"
+                hint={`Required to acknowledge or resolve. Applied to each selected break, signed as ${me.user.name} (${me.user.email}).`}
+              >
+                <textarea
+                  value={bulkNote}
+                  onChange={(e) => setBulkNote(e.target.value)}
+                  rows={2}
+                  maxLength={4000}
+                  disabled={bulkBusy}
+                  className={`${inputClass} h-auto py-1.5`}
+                />
+              </Field>
+              {bulkError && <ErrorNote message={bulkError} />}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button busy={bulkBusy} onClick={() => void runBulk("acknowledged", selectedBreaks)}>
+                  Acknowledge selected
+                </Button>
+                <Button busy={bulkBusy} variant="primary" onClick={() => void runBulk("resolved", selectedBreaks)}>
+                  Resolve selected
+                </Button>
+                {progress && (
+                  <span className="text-xs text-muted" role="status">
+                    {bulkBusy
+                      ? `Signing off ${progress.done} of ${progress.total}…`
+                      : `Completed ${progress.done - failures.length} of ${progress.total}.`}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
+          {failures.length > 0 && (
+            <div className="flex flex-col gap-2 border-t border-line pt-2">
+              <p className="text-xs font-medium text-bad">
+                {failures.length} break{failures.length === 1 ? "" : "s"} failed to sign off:
+              </p>
+              <ul className="list-disc space-y-1 pl-5 text-xs text-muted">
+                {failures.map((f) => (
+                  <li key={f.item.key}>
+                    <span className="font-medium text-ink">{LABELS[f.item.type] ?? f.item.type}</span> ({f.item.key}):{" "}
+                    {f.message}
+                  </li>
+                ))}
+              </ul>
+              <div>
+                <Button
+                  type="button"
+                  busy={bulkBusy}
+                  onClick={() => void runBulk(lastStatus, failures.map((f) => f.item))}
+                >
+                  Retry {failures.length} failed
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      <TableWrap>
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th className="w-8">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  onChange={toggleAll}
+                  disabled={breaks.length === 0 || bulkBusy}
+                  aria-label="Select all visible breaks"
+                />
+              </th>
+              <th>Break</th>
+              <th>Subject</th>
+              {!control && <th className="r">{distribution ? "Expected" : "Chain"}</th>}
+              {!control && <th className="r">{distribution ? "Observed" : "Register"}</th>}
+              {!control && <th className="r">Difference</th>}
+              {firstSeen && <th>First seen</th>}
+              <th>Status</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {breaks.map((b) => (
+              <BreakRow
+                key={b.key}
+                assetId={assetId}
+                item={b}
+                control={control}
+                firstSeen={firstSeen}
+                selected={selectedKeys.has(b.key)}
+                onToggleSelect={() => toggleOne(b.key)}
+                selectDisabled={bulkBusy}
+                expanded={open === b.key}
+                onToggle={() => setOpen(open === b.key ? null : b.key)}
+                onDone={() => {
+                  setOpen(null);
+                  onChange();
+                }}
+              />
+            ))}
+          </tbody>
+        </table>
+      </TableWrap>
+    </div>
   );
 }
 
@@ -128,6 +339,9 @@ function BreakRow(props: {
   item: Break;
   control: boolean;
   firstSeen: boolean;
+  selected: boolean;
+  onToggleSelect: () => void;
+  selectDisabled: boolean;
   expanded: boolean;
   onToggle: () => void;
   onDone: () => void;
@@ -136,6 +350,15 @@ function BreakRow(props: {
   return (
     <>
       <tr>
+        <td className="w-8">
+          <input
+            type="checkbox"
+            checked={props.selected}
+            onChange={props.onToggleSelect}
+            disabled={props.selectDisabled}
+            aria-label={`Select ${LABELS[b.type] ?? b.type}`}
+          />
+        </td>
         <td className="font-medium">{LABELS[b.type] ?? b.type}</td>
         <td>
           <div className="flex flex-col gap-0.5">
@@ -184,7 +407,7 @@ function BreakRow(props: {
       </tr>
       {props.expanded && (
         <tr>
-          <td colSpan={4 + (control ? 0 : 3) + (props.firstSeen ? 1 : 0)} className="!p-0">
+          <td colSpan={5 + (control ? 0 : 3) + (props.firstSeen ? 1 : 0)} className="!p-0">
             <SignOff assetId={props.assetId} item={b} onDone={props.onDone} />
           </td>
         </tr>
